@@ -62,9 +62,15 @@ def main():
         return
 
     # 3. Create Video
+    # Generate background music for the total duration (estimate 5s per scene)
+    bg_music_path = "assets/background_music.wav"
+    # We don't know the exact duration yet, but we can guess or calculate from processed_scenes
+    # For now, let's just generate a 60s track which will be trimmed anyway
+    bg_music_path = generator.generate_background_music(bg_music_path, duration=60)
+
     editor = VideoEditor()
     output_filename = f"output/story_{int(time.time())}.mp4"
-    editor.create_video(processed_scenes, output_filename)
+    editor.create_video(processed_scenes, output_filename, background_music=bg_music_path)
     
     print(f"Video generated successfully: {output_filename}")
 

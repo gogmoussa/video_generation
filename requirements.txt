@@ -4,3 +4,7 @@ python-dotenv
 pillow
 requests
 numpy
+pyttsx3
+diffusers
+accelerate
+transformers
