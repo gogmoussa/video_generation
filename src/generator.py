@@ -62,7 +62,7 @@ class ContentGenerator:
             Output a JSON object with a key "scenes" which is a list.
             Each item in "scenes" must have:
             - "text": The narration text for this scene (1-2 sentences).
-            - "image_prompt": A detailed description to generate an image for this scene.
+            - "image_prompt": A visual description (Keep this UNDER 50 words to avoid model errors).
             Make it around 3-5 scenes.
             """
             response = self.client.chat.completions.create(
@@ -167,7 +167,7 @@ class ContentGenerator:
             }}
             
             Make it 4-6 scenes.
-            For "image_prompt", include 'cinematic lighting', 'high detail', 'digital art'.
+            For "image_prompt", keep descriptions concise (under 50 words) but descriptive.
             """
             
             # Using OpenAI-compatible endpoint provided by Ollama
@@ -238,8 +238,8 @@ class ContentGenerator:
                     # Offloads parts of the model to CPU when not active (needs 'accelerate')
                     self.image_pipe.enable_model_cpu_offload()
                     # Processes VAE in tiles/slices to prevent OOM on high-res images
-                    self.image_pipe.enable_vae_slicing()
-                    self.image_pipe.enable_vae_tiling()
+                    self.image_pipe.vae.enable_slicing()
+                    self.image_pipe.vae.enable_tiling()
                     # For SDXL and high resolutions, this is helpful
                     self.image_pipe.enable_attention_slicing()
                 except Exception as opt_e:
@@ -265,10 +265,11 @@ class ContentGenerator:
             is_turbo = "turbo" in model_id_lower
             is_sdxl = "sdxl" in model_id_lower
             
-            # Optimization: SDXL-Turbo performs best at 1-4 steps
+            # Optimization: SDXL-Turbo performs best at 1-4 steps for speed, 
+            # but 6-8 steps for better grounding and realism in complex scenes.
             if is_sdxl and is_turbo:
-                num_inference_steps = 4 
-                guidance_scale = 0.0
+                num_inference_steps = 6 # Slightly higher for better grounding
+                guidance_scale = 1.0    # Small guidance helps with human proportions
             elif is_turbo:
                 num_inference_steps = 8
                 guidance_scale = 0.0
@@ -276,10 +277,10 @@ class ContentGenerator:
                 num_inference_steps = 30
                 guidance_scale = 7.5
             
-            # Automatically enhance the prompt for a "Cinematic TikTok" look
-            # SDXL handles shorter prompts better but style keywords help
-            enhanced_prompt = f"{prompt}, cinematic vertical shot, highly detailed, 8k, professional photography, vivid colors, masterwork"
-            negative_prompt = "lowres, text, error, cropped, worst quality, low quality, jpeg artifacts, ugly, duplicate, morbid, mutilated, out of frame, extra fingers, mutated hands, poorly drawn hands, poorly drawn face, mutation, deformed, blurry, dehydrated, bad anatomy, bad proportions, extra limbs, cloned face, disfigured, gross proportions, malformed limbs, missing arms, missing legs, extra arms, extra legs, fused fingers, too many fingers, long neck, username, watermark, signature"
+            # Automatically enhance for "Realistic Photo" look
+            # Condensing to stay under 77 CLIP tokens and prevent truncation
+            enhanced_prompt = f"{prompt[:200]}, realistic photo, sharp, human proportions, 8k uhd, cinematic"
+            negative_prompt = "deformed, messy, bad anatomy, extra limbs, anime, drawing, sketch, ugly"
             
             image = self.image_pipe(
                 prompt=enhanced_prompt, 
