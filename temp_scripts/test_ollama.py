@@ -3,7 +3,7 @@ import json
 
 url = "http://localhost:11434/api/chat"
 payload = {
-    "model": "gpt-oss:20b",
+    "model": "tinyllama",
     "messages": [{"role": "user", "content": "hi"}],
     "stream": False
 }

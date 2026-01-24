@@ -23,6 +23,7 @@ class ContentGenerator:
         self.ollama_base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
         self.ollama_model = os.getenv("OLLAMA_MODEL", "llama3")
         self.local_image_model = os.getenv("LOCAL_IMAGE_MODEL", "stabilityai/sd-turbo")
+        self.voice = os.getenv("VOICE", "en-US-GuyNeural")
         self.image_pipe = None
 
         if self.ai_provider == "local" and not self.mock:
@@ -79,7 +80,7 @@ class ContentGenerator:
             print(f"Error generating script: {e}")
             return []
 
-    def generate_image(self, prompt, output_path):
+    def generate_image(self, prompt, output_path, width=720, height=1280):
         """
         Generates an image for the prompt and saves it to output_path.
         """
@@ -88,10 +89,10 @@ class ContentGenerator:
         
         # Use Local Diffusers if in local mode
         if self.ai_provider == "local":
-            path = self._generate_image_local_diffusers(prompt, output_path)
+            path = self._generate_image_local_diffusers(prompt, output_path, width=width, height=height)
             if path:
                 return path
-            # Fallback to Pollinations
+            # Fallback to Pollinations (Pollinations handles dimensions via URL)
             return self._generate_image_pollinations(prompt, output_path)
         
         # OpenAI DALL-E
@@ -123,8 +124,12 @@ class ContentGenerator:
         if self.mock:
             return self._mock_audio(output_path)
         
-        # Use pyttsx3 for local mode (uses system TTS)
+        # Use neural TTS (Edge-TTS) if in local mode
         if self.ai_provider == "local":
+            # First try edge-tts (neural), fallback to pyttsx3 (system)
+            path = self._generate_audio_edge_tts(text, output_path)
+            if path:
+                return path
             return self._generate_audio_pyttsx3(text, output_path)
         
         # OpenAI TTS
@@ -149,13 +154,20 @@ class ContentGenerator:
         try:
             prompt = f"""
             Create a short story about: {topic}.
-            Output a JSON object with a key "scenes" which is a list.
-            Each item in "scenes" must have:
-            - "text": The narration text for this scene (should be engaging and punchy, 1-2 sentences).
-            - "image_prompt": A highly detailed, cinematic description to generate an image. 
-              Always include lighting, texture, and artistic style keywords (e.g., 'cinematic lighting', 'hyper-realistic', '8k', 'digital art', 'masterpiece').
-            Make it exactly 4-6 scenes.
-            Ensure the output is valid JSON.
+            
+            You MUST output a JSON object with this EXACT structure:
+            {{
+              "scenes": [
+                {{
+                  "text": "Narration for scene 1",
+                  "image_prompt": "Visual description for scene 1"
+                }},
+                ...
+              ]
+            }}
+            
+            Make it 4-6 scenes.
+            For "image_prompt", include 'cinematic lighting', 'high detail', 'digital art'.
             """
             
             # Using OpenAI-compatible endpoint provided by Ollama
@@ -163,7 +175,7 @@ class ContentGenerator:
             payload = {
                 "model": self.ollama_model,
                 "messages": [
-                    {"role": "system", "content": "You are a professional Pixar-level storyteller and visual architect. You output valid JSON only."},
+                    {"role": "system", "content": "You are a storyteller. You ONLY output JSON with a 'scenes' array. No preamble."},
                     {"role": "user", "content": prompt}
                 ],
                 "format": "json",
@@ -215,29 +227,67 @@ class ContentGenerator:
             self.image_pipe = AutoPipelineForText2Image.from_pretrained(
                 self.local_image_model, 
                 torch_dtype=dtype, 
-                variant="fp16" if device == "cuda" else None
+                variant="fp16" if device == "cuda" else None,
+                use_safetensors=True
             )
-            self.image_pipe.to(device)
+            
+            if device == "cuda":
+                # MEMORY OPTIMIZATIONS FOR 6GB VRAM
+                print("Applying memory optimizations for 6GB VRAM...")
+                try:
+                    # Offloads parts of the model to CPU when not active (needs 'accelerate')
+                    self.image_pipe.enable_model_cpu_offload()
+                    # Processes VAE in tiles/slices to prevent OOM on high-res images
+                    self.image_pipe.enable_vae_slicing()
+                    self.image_pipe.enable_vae_tiling()
+                    # For SDXL and high resolutions, this is helpful
+                    self.image_pipe.enable_attention_slicing()
+                except Exception as opt_e:
+                    print(f"Warning: Some optimizations could not be applied: {opt_e}")
+                    self.image_pipe.to(device)
+            else:
+                self.image_pipe.to(device)
+
             print("✓ Local image model loaded.")
             return True
         except Exception as e:
             print(f"Failed to load local image model: {e}")
             return False
 
-    def _generate_image_local_diffusers(self, prompt, output_path):
+    def _generate_image_local_diffusers(self, prompt, output_path, width=720, height=1280):
         if not self._init_local_image_pipeline():
             return None
             
-        print(f"Generating local image with diffusers for: {prompt[:50]}...")
+        print(f"Generating local image ({width}x{height}) with diffusers for: {prompt[:50]}...")
         try:
-            # For turbo models, we only need a few steps
-            num_inference_steps = 4 if "turbo" in self.local_image_model.lower() else 25
-            guidance_scale = 0.0 if "turbo" in self.local_image_model.lower() else 7.5
+            # Better quality tuning for SD-Turbo / SDXL-Turbo
+            model_id_lower = self.local_image_model.lower()
+            is_turbo = "turbo" in model_id_lower
+            is_sdxl = "sdxl" in model_id_lower
+            
+            # Optimization: SDXL-Turbo performs best at 1-4 steps
+            if is_sdxl and is_turbo:
+                num_inference_steps = 4 
+                guidance_scale = 0.0
+            elif is_turbo:
+                num_inference_steps = 8
+                guidance_scale = 0.0
+            else:
+                num_inference_steps = 30
+                guidance_scale = 7.5
+            
+            # Automatically enhance the prompt for a "Cinematic TikTok" look
+            # SDXL handles shorter prompts better but style keywords help
+            enhanced_prompt = f"{prompt}, cinematic vertical shot, highly detailed, 8k, professional photography, vivid colors, masterwork"
+            negative_prompt = "lowres, text, error, cropped, worst quality, low quality, jpeg artifacts, ugly, duplicate, morbid, mutilated, out of frame, extra fingers, mutated hands, poorly drawn hands, poorly drawn face, mutation, deformed, blurry, dehydrated, bad anatomy, bad proportions, extra limbs, cloned face, disfigured, gross proportions, malformed limbs, missing arms, missing legs, extra arms, extra legs, fused fingers, too many fingers, long neck, username, watermark, signature"
             
             image = self.image_pipe(
-                prompt=prompt, 
+                prompt=enhanced_prompt, 
+                negative_prompt=negative_prompt,
                 num_inference_steps=num_inference_steps, 
-                guidance_scale=guidance_scale
+                guidance_scale=guidance_scale,
+                width=width,
+                height=height
             ).images[0]
             
             image.save(output_path)
@@ -245,10 +295,6 @@ class ContentGenerator:
         except Exception as e:
             print(f"Error in local image generation: {e}")
             return None
-
-    def _generate_image_sd_local(self, prompt, output_path):
-        # Deprecated: using diffusers now
-        return None
 
     def _generate_image_pollinations(self, prompt, output_path):
         """
@@ -283,6 +329,32 @@ class ContentGenerator:
                 else:
                     print("All attempts failed. Falling back to placeholder image...")
                     return self._mock_image(output_path)
+
+    async def _generate_audio_edge_tts_async(self, text, output_path, voice=None):
+        import edge_tts
+        v = voice or self.voice
+        communicate = edge_tts.Communicate(text, v)
+        await communicate.save(output_path)
+        return output_path
+
+    def _generate_audio_edge_tts(self, text, output_path):
+        """
+        Generates high-quality neural audio using Microsoft Edge TTS (Free).
+        """
+        print(f"Generating neural audio with Edge-TTS for: {text[:50]}...")
+        import asyncio
+        import os
+        
+        # Default to mp3 as it's the standard for edge-tts
+        mp3_path = output_path.replace('.wav', '.mp3') if output_path.endswith('.wav') else output_path
+        
+        try:
+            # edge-tts is async, so we wrap it
+            asyncio.run(self._generate_audio_edge_tts_async(text, mp3_path))
+            return mp3_path
+        except Exception as e:
+            print(f"Edge-TTS failed: {e}. Falling back to system TTS...")
+            return None
 
     def _generate_audio_pyttsx3(self, text, output_path):
         """

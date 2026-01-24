@@ -1,17 +1,15 @@
 from moviepy import ImageClip, AudioFileClip, concatenate_videoclips, CompositeVideoClip, TextClip, vfx
 
 class VideoEditor:
-    def create_video(self, scenes, output_path, background_music=None):
+    def create_video(self, scenes, output_path, background_music=None, video_size=(1080, 1920)):
         """
         scenes: list of dicts with 'image_path', 'audio_path', and 'text' keys.
         output_path: path to save mp4.
         background_music: path to optional audio file for background music.
+        video_size: tuple (width, height), defaults to 1080x1920 for Social Media.
         """
         clips = []
         print("Assembling video clips...")
-        
-        # Default resolution (DALL-E 3 square)
-        video_size = (1024, 1024)
 
         for i, scene in enumerate(scenes):
             try:
@@ -109,21 +107,39 @@ class VideoEditor:
                 except Exception as e:
                     print(f"Warning: Failed to mix background music: {e}")
             
-            final_clip.write_videofile(output_path, fps=24, codec="libx264", audio_codec="aac")
+            # Write video file with inline progress bar
+            final_clip.write_videofile(
+                output_path, 
+                fps=24, 
+                codec="libx264", 
+                audio_codec="aac",
+                logger='bar' # Force inline bar output
+            )
             return output_path
         else:
             print("No clips to render.")
             return None
 
     def _apply_ken_burns(self, clip, video_size, duration):
-        # Alternate zoom direction based on some property of the clip (e.g. hash of some string)
-        # For now, let's keep it consistent zoomed in, but slightly varied speed
-        zoom_speed = 0.04 
+        # 1. Resize clip to fill the container (Center Crop Fill)
+        w1, h1 = clip.size
+        w2, h2 = video_size
         
+        # Calculate scale to cover (fill) the frame
+        scale = max(w2/w1, h2/h1)
+        new_size = [int(w1 * scale), int(h1 * scale)]
+        
+        # Initial fill
+        clip = clip.resized(new_size)
+        
+        # 2. Apply Ken Burns (slight zoom-in effect)
+        zoom_speed = 0.05 
         def resize_func(t):
             return 1 + (zoom_speed * t)
         
         zoomed_clip = clip.resized(resize_func)
+        
+        # Center the zoomed clip in the video_size frame
         centered = CompositeVideoClip([zoomed_clip.with_position("center")], size=video_size).with_duration(duration)
         
         # Add Vignette Overlay
@@ -131,7 +147,7 @@ class VideoEditor:
         return CompositeVideoClip([centered, vignette], size=video_size).with_duration(duration)
 
     def _get_vignette(self, size):
-        """Creates a radial gradient vignette overlay."""
+        """Creates a radial gradient vignette overlay optimized for aspect ratio."""
         from PIL import Image, ImageDraw, ImageFilter
         import numpy as np
         from moviepy import ImageClip
@@ -140,12 +156,16 @@ class VideoEditor:
         vignette_img = Image.new('RGBA', size, (0, 0, 0, 255))
         draw = ImageDraw.Draw(vignette_img)
         
-        # Draw a large circle/ellipse with 0 alpha (transparent)
-        margin = -int(size[0] * 0.2)
-        draw.ellipse([margin, margin, size[0]-margin, size[1]-margin], fill=(0, 0, 0, 0))
+        # Draw a large oval that fits the aspect ratio
+        # margin helps determine how much of the center is clear
+        w, h = size
+        margin_x = int(w * 0.1)
+        margin_y = int(h * 0.1)
+        draw.ellipse([margin_x, margin_y, w-margin_x, h-margin_y], fill=(0, 0, 0, 0))
         
-        # Blur it heavily to create a soft gradient
-        vignette_img = vignette_img.filter(ImageFilter.GaussianBlur(radius=int(size[0]*0.15)))
+        # Blur it heavily to create a soft, cinematic gradient
+        # Radius depends on the width
+        vignette_img = vignette_img.filter(ImageFilter.GaussianBlur(radius=int(w*0.25)))
         
         # Convert to numpy array for MoviePy
         vignette_np = np.array(vignette_img)
